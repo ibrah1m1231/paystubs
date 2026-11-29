@@ -66,6 +66,7 @@
   .book button:hover{ border-color:var(--blue); }
   .book .drop{ margin-top:8px; min-height:52px; flex:none; width:100%; }
   .status a{ color:inherit; }
+  .warn{ color:#9a5b00; }
 </style>
 </head>
 <body>
@@ -97,8 +98,8 @@
         <button type="button" data-book="t0" data-act="forget">Start a new workbook</button>
       </div>
       <details>
-        <summary>Use a workbook file instead (e.g. on a different computer)</summary>
-        <label class="drop" data-for="t0bookfile">Choose your W2 time cards workbook<small>.xlsx</small>
+        <summary>Replace the saved workbook with a file</summary>
+        <label class="drop" data-for="t0bookfile">Choose a time cards workbook<small>.xlsx</small>
           <input type="file" id="t0bookfile" accept=".xlsx"></label>
       </details>
     </div>
@@ -187,8 +188,8 @@
         <button type="button" data-book="t4" data-act="forget">Start a new workbook</button>
       </div>
       <details>
-        <summary>Use a workbook file instead (e.g. on a different computer)</summary>
-        <label class="drop" data-for="t4bookfile">Choose your cash time cards workbook<small>.xlsx</small>
+        <summary>Replace the saved workbook with a file</summary>
+        <label class="drop" data-for="t4bookfile">Choose a time cards workbook<small>.xlsx</small>
           <input type="file" id="t4bookfile" accept=".xlsx"></label>
       </details>
     </div>
@@ -196,7 +197,7 @@
   </section>
 
 </main>
-<footer>Runs entirely on this computer. Time cards are a model total, not a real attendance record.</footer>
+<footer>Time cards are a model total, not a real attendance record.</footer>
 
 <script>
 function bind(id){
@@ -217,77 +218,82 @@ function bind(id){
 
 function setStatus(el,cls,html){ el.className='status '+cls; el.innerHTML=html; }
 
-// ---- Running time cards workbooks, kept in this browser (IndexedDB) ----
-const BOOKS={ t0:{key:'w2book', name:'W2 Time Cards.xlsx'}, t4:{key:'cashbook', name:'Cash Time Cards.xlsx'} };
-function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open('payroll-tools',1);
-  r.onupgradeneeded=()=>r.result.createObjectStore('books');
-  r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
-async function bookGet(key){ try{ const db=await idb(); return await new Promise(res=>{
-  const q=db.transaction('books').objectStore('books').get(key);
-  q.onsuccess=()=>res(q.result||null); q.onerror=()=>res(null); }); }catch(e){ return null; } }
-async function bookSet(key,val){ try{ const db=await idb(); await new Promise((res,rej)=>{
-  const tx=db.transaction('books','readwrite'); tx.objectStore('books').put(val,key);
-  tx.oncomplete=res; tx.onerror=()=>rej(tx.error); }); return true; }catch(e){ return false; } }
-async function bookDel(key){ try{ const db=await idb(); await new Promise(res=>{
-  const tx=db.transaction('books','readwrite'); tx.objectStore('books').delete(key);
-  tx.oncomplete=res; tx.onerror=res; }); }catch(e){} }
+// ---- Running time cards workbooks, saved on the website (see storage.py) ----
+const BOOKS={ t0:'w2', t4:'cash' };
 function esc(t){ return String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function saveBlob(blob,name){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
 
 async function showBook(t){
-  const b=await bookGet(BOOKS[t].key);
   const info=document.getElementById(t+'bookinfo');
   const acts=document.querySelector('#'+t+'book .acts');
-  if(b){
+  let b;
+  try{ b=await (await fetch('/api/book/'+BOOKS[t])).json(); }
+  catch(e){ info.innerHTML='⚠ Couldn\'t check the saved workbook: '+esc(e.message); return; }
+  let html='';
+  if(b.exists){
     const n=b.tabs.length;
-    info.innerHTML='📒 Time cards workbook: <b>'+esc(b.name)+'</b> — '+n+' week'+(n==1?'':'s')+
-      ' (newest: <b>'+esc(b.tabs[0]||'')+'</b>). Saved in this browser; every run adds the new week as a tab.';
+    html='📒 Time cards workbook: <b>'+esc(b.name)+'</b> — '+n+' week'+(n==1?'':'s')+
+      (n?' (newest: <b>'+esc(b.tabs[0])+'</b>)':'')+'. Saved on the website; every run adds the new week as a tab.';
     acts.classList.remove('hidden');
   }else{
-    info.innerHTML='📒 No time cards workbook saved in this browser yet. The first run starts <b>'+esc(BOOKS[t].name)+
-      '</b>, and every run after that adds the new week as a tab. Already have one? Add it below.';
+    html='📒 No time cards workbook saved yet. The first run starts <b>'+esc(b.name)+
+      '</b> on the website, and every run after that adds the new week as a tab. Already have one? Add it below.';
     acts.classList.add('hidden');
   }
+  if(b.error) html+='<br><span class="warn">⚠ '+esc(b.error)+'</span>';
+  if(!b.persistent) html+='<br><span class="warn">⚠ Saving isn\'t set up on this server yet, so the workbook will be lost the next time the site restarts. See “Saving workbooks on Render” in DEPLOY.md.</span>';
+  info.innerHTML=html;
 }
-document.querySelectorAll('.book button').forEach(b=>b.addEventListener('click',async()=>{
-  const t=b.dataset.book, key=BOOKS[t].key, rec=await bookGet(key);
-  if(b.dataset.act==='download' && rec) saveBlob(rec.blob,rec.name);
-  if(b.dataset.act==='forget' && rec && confirm('Start a new workbook? The saved one ('+rec.name+', '+rec.tabs.length+
-     ' weeks) will be forgotten by this browser. Download it first if you want to keep it.')){
-    await bookDel(key); showBook(t); }
+document.querySelectorAll('.book button').forEach(btn=>btn.addEventListener('click',async()=>{
+  const t=btn.dataset.book, kind=BOOKS[t];
+  if(btn.dataset.act==='download'){ location.href='/api/book/'+kind+'/download'; return; }
+  if(btn.dataset.act==='forget' && confirm('Start a new workbook? The saved one will be removed from the website. Download it first if you want to keep a copy.')){
+    const r=await fetch('/api/book/'+kind+'/reset',{method:'POST'});
+    if(!r.ok){ let m; try{ m=(await r.json()).error; }catch(e){ m='Error '+r.status; } alert(m); }
+    showBook(t);
+  }
 }));
+['t0','t4'].forEach(t=>{
+  const inp=document.getElementById(t+'bookfile');
+  inp.addEventListener('change',async()=>{
+    const f=inp.files[0]; if(!f) return;
+    const s=document.getElementById(t+'status');
+    const lbl=document.querySelector('.drop[data-for="'+t+'bookfile"]');
+    setStatus(s,'busy','<span class="spin"></span>Saving '+esc(f.name)+' as your workbook…');
+    try{
+      const fd=new FormData(); fd.append('book',f,f.name);
+      const r=await fetch('/api/book/'+BOOKS[t]+'/upload',{method:'POST',body:fd});
+      const d=await r.json();
+      if(!r.ok) throw new Error(d.error||('Error '+r.status));
+      setStatus(s,'ok','✓ Saved — the website will keep adding weeks to this workbook ('+d.tabs.length+' weeks in it now).');
+    }catch(e){ setStatus(s,'err','⚠ '+e.message); }
+    inp.value=''; lbl.classList.remove('have');
+    lbl.firstChild.textContent='Choose a time cards workbook';
+    showBook(t);
+  });
+});
 showBook('t0'); showBook('t4');
-
-// Send the running workbook along (a chosen file wins over the saved one).
-async function attachBook(t,fd){
-  const f=document.getElementById(t+'bookfile').files[0];
-  if(f){ fd.append('book',f,f.name); return; }
-  const rec=await bookGet(BOOKS[t].key);
-  if(rec) fd.append('book',rec.blob,rec.name);
-}
 
 // All-in-one jobs: server answers with the PDF + the updated workbook.
 async function postJob(url,fd,t,statusEl,btn){
   setStatus(statusEl,'busy','<span class="spin"></span>Working… this can take a moment.');
   btn.disabled=true;
   try{
-    await attachBook(t,fd);
     const res=await fetch(url,{method:'POST',body:fd});
     let data; try{ data=await res.json(); }catch(e){ data={error:'Error '+res.status}; }
     if(!res.ok){ setStatus(statusEl,'err','⚠ '+(data.error||('Error '+res.status))); return; }
     const pdf=await (await fetch(data.pdf.url)).blob();
     const book=await (await fetch(data.book.url)).blob();
     saveBlob(pdf,data.pdf.name);
-    const kept=await bookSet(BOOKS[t].key,{name:data.book.name, blob:book, tabs:data.book.tabs, saved:new Date().toISOString()});
     setTimeout(()=>saveBlob(book,data.book.name),600);
-    const picked=document.getElementById(t+'bookfile'); picked.value='';
-    const lbl=document.querySelector('.drop[data-for="'+t+'bookfile"]');
-    lbl.classList.remove('have'); lbl.firstChild.textContent='Choose your '+(t==='t0'?'W2':'cash')+' time cards workbook';
     await showBook(t);
-    setStatus(statusEl,'ok','✓ Done — downloaded <a href="'+data.pdf.url+'">'+esc(data.pdf.name)+'</a> and <a href="'+
+    let msg='✓ Done — downloaded <a href="'+data.pdf.url+'">'+esc(data.pdf.name)+'</a> and <a href="'+
       data.book.url+'">'+esc(data.book.name)+'</a> ('+(data.book.replaced?'replaced':'added')+' tab <b>'+esc(data.book.tab)+
-      '</b>: '+esc(data.book.employees.join(', '))+').'+(kept?'':' <br>Note: this browser couldn\'t save the workbook — keep the downloaded file and add it next time.'));
+      '</b>: '+esc(data.book.employees.join(', '))+').';
+    if(!data.book.saved) msg+='<br><span class="warn">⚠ The workbook couldn\'t be saved on the website: '+esc(data.book.save_error)+
+      ' Keep the downloaded file and add it with “Replace the saved workbook” next time.</span>';
+    setStatus(statusEl,'ok',msg);
   }catch(e){ setStatus(statusEl,'err','⚠ '+e.message); }
   finally{ btn.disabled=false; }
 }

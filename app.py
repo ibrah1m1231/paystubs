@@ -12,11 +12,13 @@
   4. Cash paystubs PDF or Weekly Pay .xlsx -> combined paystub + time card PDF,
      plus the week added as a tab of the cash time cards workbook
 
-Everything runs locally. Uploads and outputs live in per-run temp folders that
-are cleaned up automatically.
+Uploads and outputs live in per-run temp folders. The running time-cards
+workbooks are saved by storage.py (a private GitHub repo, or a local folder).
 """
+import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,9 +26,10 @@ import uuid
 import webbrowser
 from threading import Timer
 
-import re
+from flask import (Flask, Response, jsonify, render_template, request, send_file,
+                   send_from_directory)
 
-from flask import Flask, request, send_file, send_from_directory, jsonify, render_template
+from storage import StorageError, get_store
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(BASE, "skills")
@@ -35,6 +38,20 @@ os.makedirs(WORK, exist_ok=True)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024  # 64 MB
+
+
+@app.before_request
+def require_password():
+    """Optional login: set APP_PASSWORD (any username works) to lock the site,
+    since it now keeps payroll workbooks."""
+    pw = os.environ.get("APP_PASSWORD")
+    if not pw or request.path == "/health":
+        return None
+    auth = request.authorization
+    if auth and auth.password and hmac.compare_digest(auth.password, pw):
+        return None
+    return Response("Password required.", 401,
+                    {"WWW-Authenticate": 'Basic realm="Payroll Tools"'})
 
 
 def run_dir():
@@ -50,31 +67,133 @@ def save_upload(file_storage, dest_dir):
     return path
 
 
-def add_to_book(d, cards_xlsx, default_name):
-    """Add this week's time cards as a new tab of the running workbook.
+BOOKS = {"w2": "W2 Time Cards.xlsx", "cash": "Cash Time Cards.xlsx"}
+STORE = get_store()
 
-    The running workbook comes from the browser (or an upload) as the "book"
-    file field; if none is sent, a new workbook is started. Returns
-    (path, info) where info is the JSON summary from timecard_book.py."""
-    out_dir = os.path.join(d, "out")
+
+def book_tabs(data):
+    import io
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
+    tabs = list(wb.sheetnames)
+    wb.close()
+    return tabs
+
+
+def add_to_book(d, cards_xlsx, kind):
+    """Add this week's time cards as a new tab of the running workbook that
+    the website keeps (see storage.py), save it back, and return
+    (path_of_updated_copy, info)."""
+    name = BOOKS[kind]
+    out_dir, in_dir = os.path.join(d, "out"), os.path.join(d, "book_in")
     os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(in_dir, exist_ok=True)
     cmd = [sys.executable, os.path.join(SKILLS, "timecard_book.py"), "--cards", cards_xlsx]
-    name = default_name
-    book = request.files.get("book")
-    if book and book.filename:
-        if not book.filename.lower().endswith(".xlsx"):
-            raise RuntimeError("The time cards workbook must be a .xlsx file.")
-        in_dir = os.path.join(d, "book_in")
-        os.makedirs(in_dir, exist_ok=True)
-        cmd += ["--book", save_upload(book, in_dir)]
-        name = os.path.basename(book.filename)
+    try:
+        current = STORE.get(name)
+    except StorageError as e:
+        raise RuntimeError(f"Couldn't open the saved workbook, so nothing was added: {e}")
+    if current:
+        src = os.path.join(in_dir, name)
+        with open(src, "wb") as fh:
+            fh.write(current)
+        cmd += ["--book", src]
     out = os.path.join(out_dir, name)
     cmd += ["--out", out]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not os.path.isfile(out):
         raise RuntimeError((proc.stderr or proc.stdout or "Adding the week tab failed").strip())
     info = json.loads(proc.stdout.strip().splitlines()[-1])
+    with open(out, "rb") as fh:
+        data = fh.read()
+    try:
+        STORE.put(name, data, f"{'Replace' if info['replaced'] else 'Add'} week {info['tab']} "
+                              f"({', '.join(info['employees'])})")
+        info["saved"], info["save_error"] = True, None
+    except StorageError as e:
+        info["saved"], info["save_error"] = False, str(e)
+    info["persistent"] = STORE.persistent
     return out, info
+
+
+def book_kind(kind):
+    if kind not in BOOKS:
+        return None
+    return BOOKS[kind]
+
+
+@app.route("/api/book/<kind>")
+def book_info(kind):
+    name = book_kind(kind)
+    if not name:
+        return jsonify(error="Not found"), 404
+    res = {"name": name, "storage": STORE.kind, "where": STORE.where(),
+           "persistent": STORE.persistent, "exists": False, "tabs": []}
+    try:
+        data = STORE.get(name)
+    except StorageError as e:
+        res["error"] = str(e)
+        return jsonify(res)
+    if data:
+        res["exists"] = True
+        try:
+            res["tabs"] = book_tabs(data)
+        except Exception as e:
+            res["error"] = f"The saved workbook couldn't be read: {e}"
+    return jsonify(res)
+
+
+@app.route("/api/book/<kind>/download")
+def book_download(kind):
+    name = book_kind(kind)
+    if not name:
+        return jsonify(error="Not found"), 404
+    try:
+        data = STORE.get(name)
+    except StorageError as e:
+        return jsonify(error=str(e)), 502
+    if not data:
+        return jsonify(error="No workbook saved yet."), 404
+    d = run_dir()
+    path = os.path.join(d, name)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return send_file(path, as_attachment=True, download_name=name,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.route("/api/book/<kind>/upload", methods=["POST"])
+def book_upload(kind):
+    """Replace the saved workbook with an uploaded one (e.g. to carry on an
+    older workbook)."""
+    name = book_kind(kind)
+    if not name:
+        return jsonify(error="Not found"), 404
+    f = request.files.get("book")
+    if not f or not f.filename or not f.filename.lower().endswith(".xlsx"):
+        return jsonify(error="Please choose a .xlsx workbook."), 400
+    data = f.read()
+    try:
+        tabs = book_tabs(data)
+    except Exception as e:
+        return jsonify(error=f"That file couldn't be opened as a workbook: {e}"), 400
+    try:
+        STORE.put(name, data, f"Replace with uploaded {os.path.basename(f.filename)}")
+    except StorageError as e:
+        return jsonify(error=str(e)), 502
+    return jsonify(ok=True, tabs=tabs)
+
+
+@app.route("/api/book/<kind>/reset", methods=["POST"])
+def book_reset(kind):
+    name = book_kind(kind)
+    if not name:
+        return jsonify(error="Not found"), 404
+    try:
+        STORE.delete(name, "Start a new workbook")
+    except StorageError as e:
+        return jsonify(error=str(e)), 502
+    return jsonify(ok=True)
 
 
 def file_url(d, path):
@@ -218,7 +337,7 @@ def chain():
 
     # Step 4: add this week's time cards as a new tab of the running workbook
     try:
-        book, info = add_to_book(d, xlsx, "W2 Time Cards.xlsx")
+        book, info = add_to_book(d, xlsx, "w2")
     except RuntimeError as e:
         return jsonify(error=f"Step 4 (time cards workbook): {e}"), 500
     final = os.path.join(d, "out", f"W2 Paystubs with Time Cards {info['tab']}.pdf")
@@ -295,8 +414,7 @@ def cash():
     if proc.returncode != 0 or not os.path.isfile(out):
         return jsonify(error=(proc.stderr or proc.stdout or "Cash paystubs failed").strip()), 500
     try:
-        book, info = add_to_book(d, os.path.join(d, "work", "cash-timecards.xlsx"),
-                                 "Cash Time Cards.xlsx")
+        book, info = add_to_book(d, os.path.join(d, "work", "cash-timecards.xlsx"), "cash")
     except RuntimeError as e:
         return jsonify(error=f"Time cards workbook: {e}"), 500
     final = os.path.join(d, "out", f"Cash Paystubs with Time Cards {info['tab']}.pdf")
