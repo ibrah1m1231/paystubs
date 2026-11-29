@@ -23,13 +23,11 @@ import json
 import re
 import sys
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Border, Font, Side
 
 GAP_ROWS = 2  # blank rows between two employees' blocks
 WEEK_RE = re.compile(r"Week of:\s*(\d{1,2})/(\d{1,2})/(\d{4})")
 PERIOD_RE = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*-\s*\d{1,2}/\d{1,2}/\d{4}\s*$")
 DAY_ABBR = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
-WIDTHS = {"A": 13, "B": 12, "C": 11, "D": 22, "E": 11, "F": 12, "G": 14}
 
 
 def week_of(ws, max_row=None):
@@ -67,8 +65,24 @@ def clock12(hm):
 
 def dur(hm):
     """'5:50' -> '05:50'; totals keep all their hours ('55:18')."""
-    h, m = hm.split(":")
+    h, m = str(hm).split(":")
     return f"{int(h):02d}:{int(m):02d}"
+
+
+def put(ws, r, col, value):
+    """Plain text cell, exactly as the report has it (no styling)."""
+    return ws.cell(row=r, column=col, value=value)
+
+
+def fit_columns(ws):
+    """Size each column to its longest entry, like a report opened from CSV."""
+    longest = {}
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, str) and c.value:
+                longest[c.column_letter] = max(longest.get(c.column_letter, 0), len(c.value))
+    for col, n in longest.items():
+        ws.column_dimensions[col].width = n + 2
 
 
 def read_card(ws, start):
@@ -92,41 +106,34 @@ def read_card(ws, start):
 
 def write_block(ws, r, card, start):
     """Write one employee in the report layout starting at row r; return the
-    next free row."""
+    next free row. Cell for cell the same as the timecard report export:
+    plain text cells, no styling."""
     end = start + datetime.timedelta(days=6) if start else None
-    bold = Font(bold=True)
-    ws.cell(row=r, column=1, value="Pay Period").font = bold
-    ws.cell(row=r, column=4, value=f"{mdy(start)}-{mdy(end)}" if start else "")
+    put(ws, r, 1, "Pay Period")
+    put(ws, r, 4, f"{mdy(start)}-{mdy(end)}" if start else "")
     r += 1
-    ws.cell(row=r, column=1, value="Employee").font = bold
-    ws.cell(row=r, column=4, value=card["name"]).font = bold
+    put(ws, r, 1, "Employee")
+    put(ws, r, 4, card["name"])
     r += 1
     for col, h in ((1, "Date"), (3, "IN"), (4, "OUT"), (5, "Work Time"),
-                   (6, "Daily Total"), (7, "Note")):
-        c = ws.cell(row=r, column=col, value=h)
-        c.font = bold
-        c.border = Border(bottom=Side(style="thin"))
-    for col in (2,):
-        ws.cell(row=r, column=col).border = Border(bottom=Side(style="thin"))
+                   (6, " Daily Total"), (7, " Note")):
+        put(ws, r, col, h)
     r += 1
     for i in range(7):
-        ws.cell(row=r, column=1, value=DAY_ABBR[i])
+        put(ws, r, 1, DAY_ABBR[i])
         if start:
-            ws.cell(row=r, column=2, value=mdy(start + datetime.timedelta(days=i)))
+            put(ws, r, 2, mdy(start + datetime.timedelta(days=i)))
         day = card["days"][i] if i < len(card["days"]) else None
         if day:
             cin, cout, hrs = day
-            ws.cell(row=r, column=3, value=clock12(cin))
-            ws.cell(row=r, column=4, value=clock12(cout))
-            ws.cell(row=r, column=5, value=dur(hrs))
-            ws.cell(row=r, column=6, value=dur(hrs))
+            put(ws, r, 3, clock12(cin))
+            put(ws, r, 4, clock12(cout))
+            put(ws, r, 5, dur(hrs))
+            put(ws, r, 6, dur(hrs))
         r += 1
-    ws.cell(row=r, column=1, value="Total Hours").font = bold
+    put(ws, r, 1, "Total Hours")
     if card["total"]:
-        ws.cell(row=r, column=6, value=dur(str(card["total"]))).font = bold
-    for col in range(1, 8):
-        c = ws.cell(row=r, column=col)
-        c.border = Border(top=Side(style="thin"))
+        put(ws, r, 6, dur(card["total"]))
     return r + 1 + GAP_ROWS
 
 
@@ -164,15 +171,14 @@ def build_week_tab(cards_path, book):
                     break
 
     ws = book.create_sheet(title=name[:31], index=index)
-    for col, w in WIDTHS.items():
-        ws.column_dimensions[col].width = w
-    ws.cell(row=1, column=5, value="Timecard Report").font = Font(bold=True, size=13)
+    put(ws, 1, 5, "Timecard Report")
     r = 2
     names = []
     for src in sheets:
         card = read_card(src, start)
         names.append(card["name"])
         r = write_block(ws, r, card, start)
+    fit_columns(ws)
 
     ws.page_setup.orientation = "portrait"
     ws.page_setup.fitToWidth = 1
