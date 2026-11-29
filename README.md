@@ -34,8 +34,10 @@ press a button, get your file back.
 **Time cards workbooks (one for W2, one for cash)**
 
 - Every all-in-one run adds that week as a **new tab** (named like `11.02-11.08`)
-  to the same workbook, with every employee's time card stacked top to bottom
-  (each prints on its own page). Newest week is the first tab. Running the same
+  to the same workbook, laid out as a timecard report: for each employee the
+  pay period, their name, one row per day (Date, IN, OUT, Work Time, Daily
+  Total, Note) and Total Hours, stacked top to bottom. Newest week is the
+  first tab. Running the same
   week again replaces that week's tab instead of adding a second one.
 - The workbook is saved **on the website itself**, so your phone and your
   computer always see and add to the same one. The page shows how many weeks
