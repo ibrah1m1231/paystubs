@@ -2,13 +2,15 @@
 """Local web app exposing the payroll tools, each as a one-button upload:
 
   W2 workers
-  0. All-in-one              (paystub PDF -> combined paystub + time card PDF)
+  0. All-in-one              (paystub PDF -> combined paystub + time card PDF,
+                              plus the week added as a tab of the time cards workbook)
   1. Paystub -> Time Cards   (paystub PDF  -> multi-sheet .xlsx)
   2. Time Card -> PDF        (timecard .xlsx -> per-employee PDF)
   3. Combine Paystubs + Time Cards (two PDFs -> merged PDF, one employee/page)
 
   Cash workers
-  4. Cash paystubs PDF or Weekly Pay .xlsx -> combined paystub + time card PDF
+  4. Cash paystubs PDF or Weekly Pay .xlsx -> combined paystub + time card PDF,
+     plus the week added as a tab of the cash time cards workbook
 
 Everything runs locally. Uploads and outputs live in per-run temp folders that
 are cleaned up automatically.
@@ -22,7 +24,9 @@ import uuid
 import webbrowser
 from threading import Timer
 
-from flask import Flask, request, send_file, jsonify, render_template
+import re
+
+from flask import Flask, request, send_file, send_from_directory, jsonify, render_template
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SKILLS = os.path.join(BASE, "skills")
@@ -44,6 +48,45 @@ def save_upload(file_storage, dest_dir):
     path = os.path.join(dest_dir, name)
     file_storage.save(path)
     return path
+
+
+def add_to_book(d, cards_xlsx, default_name):
+    """Add this week's time cards as a new tab of the running workbook.
+
+    The running workbook comes from the browser (or an upload) as the "book"
+    file field; if none is sent, a new workbook is started. Returns
+    (path, info) where info is the JSON summary from timecard_book.py."""
+    out_dir = os.path.join(d, "out")
+    os.makedirs(out_dir, exist_ok=True)
+    cmd = [sys.executable, os.path.join(SKILLS, "timecard_book.py"), "--cards", cards_xlsx]
+    name = default_name
+    book = request.files.get("book")
+    if book and book.filename:
+        if not book.filename.lower().endswith(".xlsx"):
+            raise RuntimeError("The time cards workbook must be a .xlsx file.")
+        in_dir = os.path.join(d, "book_in")
+        os.makedirs(in_dir, exist_ok=True)
+        cmd += ["--book", save_upload(book, in_dir)]
+        name = os.path.basename(book.filename)
+    out = os.path.join(out_dir, name)
+    cmd += ["--out", out]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not os.path.isfile(out):
+        raise RuntimeError((proc.stderr or proc.stdout or "Adding the week tab failed").strip())
+    info = json.loads(proc.stdout.strip().splitlines()[-1])
+    return out, info
+
+
+def file_url(d, path):
+    rel = os.path.relpath(path, d).replace(os.sep, "/")
+    return f"/api/download/{os.path.basename(d)}/{rel}"
+
+
+@app.route("/api/download/<rid>/<path:fname>")
+def download(rid, fname):
+    if not re.fullmatch(r"[0-9a-f]{32}", rid):
+        return jsonify(error="Not found"), 404
+    return send_from_directory(os.path.join(WORK, rid), fname, as_attachment=True)
 
 
 @app.route("/")
@@ -173,9 +216,15 @@ def chain():
         msg = (proc.stderr or proc.stdout or "Combine failed").strip()
         return jsonify(error=f"Step 3 (combine): {msg}"), 500
 
-    return send_file(out, as_attachment=True,
-                     download_name=os.path.basename(out),
-                     mimetype="application/pdf")
+    # Step 4: add this week's time cards as a new tab of the running workbook
+    try:
+        book, info = add_to_book(d, xlsx, "W2 Time Cards.xlsx")
+    except RuntimeError as e:
+        return jsonify(error=f"Step 4 (time cards workbook): {e}"), 500
+    final = os.path.join(d, "out", f"W2 Paystubs with Time Cards {info['tab']}.pdf")
+    os.replace(out, final)
+    return jsonify(pdf={"name": os.path.basename(final), "url": file_url(d, final)},
+                   book={"name": os.path.basename(book), "url": file_url(d, book), **info})
 
 
 def daysoff_file(d):
@@ -245,11 +294,15 @@ def cash():
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0 or not os.path.isfile(out):
         return jsonify(error=(proc.stderr or proc.stdout or "Cash paystubs failed").strip()), 500
-    name = "Cash Paystubs with Time Cards.pdf"
-    if sheet and ext != ".pdf":
-        name = f"Cash Paystubs with Time Cards {sheet}.pdf"
-    return send_file(out, as_attachment=True, download_name=name,
-                     mimetype="application/pdf")
+    try:
+        book, info = add_to_book(d, os.path.join(d, "work", "cash-timecards.xlsx"),
+                                 "Cash Time Cards.xlsx")
+    except RuntimeError as e:
+        return jsonify(error=f"Time cards workbook: {e}"), 500
+    final = os.path.join(d, "out", f"Cash Paystubs with Time Cards {info['tab']}.pdf")
+    os.replace(out, final)
+    return jsonify(pdf={"name": os.path.basename(final), "url": file_url(d, final)},
+                   book={"name": os.path.basename(book), "url": file_url(d, book), **info})
 
 
 @app.route("/health")
