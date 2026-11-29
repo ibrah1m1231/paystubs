@@ -59,3 +59,43 @@ you don't edit anything.
 
 - Want it working in **2 minutes** and don't mind the laptop staying on → **ngrok**.
 - Want it **always available** with nothing running on the laptop → **Render**.
+
+---
+
+## Saving workbooks on Render (do this once)
+
+The all-in-one buttons keep a running **W2 Time Cards.xlsx** and
+**Cash Time Cards.xlsx** on the website, adding one tab per week. Render's free
+plan erases its own files whenever the site restarts or goes to sleep, so the
+website saves the workbooks to a **private GitHub repository** instead. Free,
+and every past version is kept in that repo's history.
+
+1. **Make a private repo for the data.** On github.com: **+ → New repository**,
+   name it `paystubs-data`, choose **Private**, tick **Add a README file**, then
+   **Create repository**. (Don't use the `paystubs` repo: it's public.)
+2. **Make a token the website can use.** On github.com: your picture →
+   **Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token**.
+   - Name: `payroll website`, Expiration: the longest it offers (or none).
+   - Repository access: **Only select repositories → paystubs-data**.
+   - Permissions → Repository permissions → **Contents: Read and write**.
+   - **Generate token** and copy it (it starts with `github_pat_`).
+3. **Give both to Render.** In the Render dashboard open your web service →
+   **Environment → Add Environment Variable**, add:
+   - `DATA_REPO` = `YOUR-GITHUB-NAME/paystubs-data`
+   - `GITHUB_TOKEN` = the token you copied
+   - *(recommended)* `APP_PASSWORD` = a password of your choice. The site now
+     holds payroll records, so this locks it: your browser asks once for a
+     username (type anything) and this password, then remembers it.
+
+   Click **Save Changes**; Render restarts the site by itself.
+4. Open the site. Under each all-in-one button it should say the workbook is
+   **saved on the website** with no warning. To carry on an existing workbook
+   (for example the cash one with past weeks), open **Replace the saved workbook
+   with a file** and choose it once.
+
+If the token expires, the page shows a warning saying GitHub refused it. Make a
+new token (step 2) and paste it into `GITHUB_TOKEN` again.
+
+**Running on the laptop instead?** Nothing to set up: the workbooks are saved
+in the `data` folder next to `app.py`.

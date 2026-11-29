@@ -7,7 +7,8 @@ press a button, get your file back.
 
 - **All-in-one** — upload just the W2 paystubs **PDF**, press **Make Final PDF**,
   and get the finished PDF: each employee's paystub on top with their matching
-  time card below. (It runs steps 1–3 below for you.)
+  time card below. (It runs steps 1–3 below for you.) It also gives you the
+  **time cards workbook** (`W2 Time Cards.xlsx`) — see below.
 1. **Paystub → Time Cards** — upload a W2 paystubs **PDF**, get an Excel workbook
    with one formatted time card per employee (hours total to each paystub).
 2. **Time Card → PDF** — upload a timecard **.xlsx**, get a PDF with one employee
@@ -28,8 +29,21 @@ press a button, get your file back.
   rest is overtime at 1.5×, and hours are rounded up to the next minute. This is
   the same math your cash paystubs use. The paystub shows the current week only
   (no year-to-date column), and pay date = 4 days after the week ends.
+- It also gives you the cash **time cards workbook** (`Cash Time Cards.xlsx`).
 
-Everything runs locally on the computer. Nothing is uploaded to the internet.
+**Time cards workbooks (one for W2, one for cash)**
+
+- Every all-in-one run adds that week as a **new tab** (named like `11.02-11.08`)
+  to the same workbook, with every employee's time card stacked top to bottom
+  (each prints on its own page). Newest week is the first tab. Running the same
+  week again replaces that week's tab instead of adding a second one.
+- The workbook is saved **on the website itself**, so your phone and your
+  computer always see and add to the same one. The page shows how many weeks
+  are in it and has a **Download workbook** button. To carry on an older
+  workbook, use **Replace the saved workbook with a file** once.
+- On Render this needs a one-time setup (a private GitHub repo to save into):
+  see **"Saving workbooks on Render"** in `DEPLOY.md`. On the laptop the
+  workbooks go in the `data` folder, nothing to set up.
 
 ---
 
@@ -85,3 +99,6 @@ one-click access.
   footer removal).
 - `skills/cash.py` — cash workers: paystubs PDF or Weekly Pay .xlsx → paystubs +
   time cards PDF.
+- `skills/timecard_book.py` — adds a week's time cards as a new tab of the
+  running time cards workbook.
+- `storage.py` — where the workbooks are saved (private GitHub repo or `data/`).
